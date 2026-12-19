@@ -1,43 +1,28 @@
 /*
  * ======================================================================================
- * PROJETO: MONITOR DE NÍVEL DE CAIXA D'ÁGUA - CENTRAL RECEPTORA (V1.0 )
- * AUTOR: Wanderson Marcos de Jesus Vicente
+ * PROJETO: MONITOR CENTRAL DE NÍVEL - V16.2 (GOLD MASTER)
+ * ARQUITETURA: Receptor ESP8266 + Dashboard Web + ESP-NOW + Auto-Pairing
+ * ======================================================================================
+ * DESENVOLVIDO POR: Wanderson Marcos de Jesus Vicente
  * DATA: Fevereiro 2026
  * ======================================================================================
- * DESCRIÇÃO:
- * Central receptora baseada em ESP8266 que monitora até 5 transmissores remotos via 
- * protocolo ESP-NOW. Possui interface LCD rotativa, Dashboard Web responsivo estilo App,
- * Alarme sonoro configurável e persistência de dados (EEPROM).
- * * PRINCIPAIS FUNÇÕES:
- * 1. ESP-NOW: Recebe dados (Nível, Bateria, Modo) de múltiplos IDs.
- * 2. WEB SERVER: Dashboard com gráficos, configurações e Factory Reset.
- * 3. EEPROM: Salva configurações (Nível Alarme, Mute, Tempo LCD) mesmo sem energia.
- * 4. BOTÕES FÍSICOS: Mute, Info, Reboot e Modo Configuração.
+ * * HARDWARE (NodeMCU v3 / Wemos D1):
+ * - LCD I2C:      D1 (SCL) / D2 (SDA)
+ * - BUZZER:       D8 (GPIO 15) - IMPORTANTE: Deve ter Pull-down físico (Resistor 10k p/ GND)
+ * - BTN MUTE:     D3 (GPIO 0)  - Flash Button (Cuidado: Não apertar no boot)
+ * - BTN INFO:     D5 (GPIO 14) - Pull-up interno ativado
+ * - BTN REBOOT:   D6 (GPIO 12) - Pull-up interno ativado
+ * * FUNCIONALIDADES AVANÇADAS:
+ * 1. ESP-NOW Unicast: Recebe dados diretos (Alta confiabilidade).
+ * 2. UDP Discovery: Responde a "WHO_IS_CENTRAL?" para parear novos transmissores.
+ * 3. Failover Wi-Fi: Alterna para Canal 6 (Porto Seguro) se o Roteador cair.
+ * 4. Watchdog: Reinicia automaticamente em caso de travamento crítico.
  * ======================================================================================
- */
-
-/*
+  *                             (WIFI RECONNECT FIX)
  * ======================================================================================
- * PROJETO: MONITOR CENTRAL - V11.1 (STABLE FIX)
- * ======================================================================================
- * CORREÇÃO CRÍTICA: "PORTO SEGURO"
- * - Resolvido bug onde o canal ficava pulando incessantemente.
- * - Lógica: Se cair o Wi-Fi, fixa IMEDIATAMENTE no Canal 6.
- * - Tenta reconectar ao roteador apenas a cada 120 segundos.
- * - Prioridade total à recepção de dados das caixas.
- * ======================================================================================
- */
-/*
- * ======================================================================================
- * PROJETO: MONITOR CENTRAL - V11.2 (STABLE WIFI FIX)
- * ======================================================================================
- * CORREÇÃO: Lógica de "Grace Period" (Tempo de Carência) no Wi-Fi
- * - Problema V11.1: Qualquer oscilação derrubava a rede por 2 minutos.
- * - Solução V11.2: 
- * 1. Ao perder conexão, aguarda 10 segundos antes de ativar o Porto Seguro.
- * (Isso permite que o ESP reconecte sozinho em oscilações rápidas).
- * 2. Se realmente cair (>10s), vai para o Canal 6.
- * 3. Tenta reconectar ao roteador a cada 60 segundos.
+ * CORREÇÃO: Criação de uma função nova chamada tocarAlarmeMelodico() tone() antigo
+ * O sistema agora libera o travamento do canal por 15 segundos a cada 2 minutos
+ * para permitir que o ESP8266 encontre o roteador em outros canais.
  * ======================================================================================
  */
 
@@ -50,20 +35,23 @@
 #include <WiFiManager.h> 
 #include <ESP8266mDNS.h>
 #include <EEPROM.h>
+#include <WiFiUdp.h>
 
 // --- HARDWARE ---
-#define BUZZER_PIN 15  // D8
-#define BTN_MUTE   0   // D3 (Flash)
+#define BUZZER_PIN 15  // D8 (GPIO 15)
+#define BTN_MUTE   0   // D3 (GPIO 0)
 #define BTN_INFO   14  // D5
 #define BTN_REBOOT 12  // D6
 #define FREQ_BUZZER 2000 
 
 // --- CONFIGURAÇÃO DE REDE ---
-#define CANAL_PORTO_SEGURO 6 
+#define CANAL_PORTO_SEGURO 6  
+#define UDP_PORT 9999         
 #define MAX_CAIXAS 5 
 
 LiquidCrystal_I2C lcd(0x27, 16, 2); 
 ESP8266WebServer server(80);
+WiFiUDP udp;
 
 // --- ESTRUTURAS ---
 typedef struct __attribute__((packed)) struct_message {
@@ -94,13 +82,17 @@ bool modoOffline = false;
 bool mostrandoInfo = false; 
 int idExibicaoAtual = 1;
 
+// --- CONTROLE DE RECONEXÃO (NOVO V16.1) ---
+bool tentandoReconectar = false;
+unsigned long inicioTentativaReconexao = 0;
+
 // Timers
 unsigned long lastLcdRotation = 0;
 unsigned long lastWifiRetry = 0;
 unsigned long lastAlarmCheck = 0;
 unsigned long btnMuteStart = 0;
 unsigned long infoStartTime = 0;
-unsigned long wifiLostStart = 0; // Novo Timer: Marca quando caiu a rede
+unsigned long wifiLostStart = 0; 
 
 // Flags Botões
 bool btnMuteHeld = false;
@@ -144,7 +136,7 @@ void salvarConfig(int nivel, int tempoIdx, bool silencioso) {
 // --- DASHBOARD WEB ---
 const char index_html[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Monitor V11.2</title><style>
+<title>Monitor V16.1</title><style>
 :root{--bg:#121212;--card:#1e1e1e;--text:#e0e0e0;--accent:#00e5ff;--danger:#ff4081;--success:#00e676}
 body{font-family:sans-serif;background:var(--bg);color:var(--text);margin:0;padding:10px;display:flex;flex-direction:column;align-items:center}
 .container{width:100%;max-width:600px;display:grid;grid-template-columns:1fr;gap:15px}
@@ -171,7 +163,7 @@ input[type=number],select{width:100%;padding:10px;border-radius:5px;border:none;
 .btn-danger{background:var(--danger);color:#fff;margin-top:20px;}
 .status-bar{font-size:0.8rem; color:#888; margin-bottom:10px;}
 </style></head><body>
-<h2>CENTRAL V11.2</h2>
+<h2>CENTRAL V16.1</h2>
 <div class="status-bar" id="status-line">Conectado</div>
 <div class="container">
  <div class="card"><div class="gauge-row" id="caixas-grid">Aguardando dados...</div></div>
@@ -224,7 +216,7 @@ loadConfig(); setInterval(updateData, 2000);
 void atualizarLCD() {
   if(isUpdating) return;
   if(mostrandoInfo) {
-    lcd.setCursor(0,0); lcd.print("IP:             "); lcd.setCursor(3,0); lcd.print(WiFi.localIP());
+    lcd.setCursor(0,0); lcd.print("IP:             "); lcd.setCursor(4,0); lcd.print(WiFi.localIP());
     lcd.setCursor(0,1); lcd.print("REDE:           "); lcd.setCursor(6,1); lcd.print(WiFi.SSID().substring(0, 10));
     return;
   }
@@ -239,8 +231,16 @@ void atualizarLCD() {
   lcd.setCursor(0,0);
   if(!encontrou) {
     lcd.print("AGUARDANDO...   "); lcd.setCursor(0,1);
-    lcd.print("CH:"); lcd.print(wifi_get_channel());
-    lcd.print(WiFi.status() == WL_CONNECTED ? " WiFi:OK" : " NoWiFi ");
+    lcd.print("CH:"); 
+    // Mostra o canal real atual para debug
+    lcd.print(wifi_get_channel());
+    
+    // Mostra status visual da reconexão
+    if(tentandoReconectar) {
+       lcd.print(" BUSCANDO..");
+    } else {
+       lcd.print(WiFi.status() == WL_CONNECTED ? " WiFi:OK" : " NoWiFi ");
+    }
     return;
   }
   lcd.print("CX"); lcd.print(idExibicaoAtual); lcd.print(":"); 
@@ -256,11 +256,6 @@ void atualizarLCD() {
     if(caixas[idExibicaoAtual].rssi > -10 || caixas[idExibicaoAtual].rssi < -99) lcd.print(" "); else lcd.print("  ");
   } else { lcd.print("NoWiFi "); }
   lcd.setCursor(15,1); lcd.write(cfgSilencioso ? 2 : 1);
-}
-
-void feedbackSonoro(bool ativo) {
-  if (ativo && !cfgSilencioso) { tone(BUZZER_PIN, FREQ_BUZZER, 100); delay(150); tone(BUZZER_PIN, FREQ_BUZZER, 100); }
-  else if (!ativo) { tone(BUZZER_PIN, FREQ_BUZZER, 50); }
 }
 
 void setModoSilencioso(bool novoEstado) {
@@ -305,6 +300,7 @@ void handleStatus() {
 }
 
 void OnDataRecv(uint8_t *mac, uint8_t *data, uint8_t len) {
+  if (len != sizeof(struct_message)) return;
   struct_message in; memcpy(&in, data, sizeof(in));
   if(in.id>=1 && in.id<MAX_CAIXAS) {
     caixas[in.id].nivel = in.nivelPercentual;
@@ -317,20 +313,70 @@ void OnDataRecv(uint8_t *mac, uint8_t *data, uint8_t len) {
   }
 }
 
+void handleAutoPairing() {
+  int packetSize = udp.parsePacket();
+  if (packetSize) {
+    char incoming[64];
+    int len = udp.read(incoming, 63);
+    if (len > 0) incoming[len] = 0;
+    if (strstr(incoming, "WHO_IS_CENTRAL?") != NULL) {
+      String reply = "IAM_CENTRAL|" + WiFi.macAddress();
+      udp.beginPacket(udp.remoteIP(), udp.remotePort());
+      udp.print(reply);
+      udp.endPacket();
+      lcd.setCursor(15,0); lcd.print("*");
+      tone(BUZZER_PIN, 4000, 50);
+    }
+  }
+}
+
+// --- FUNÇÃO DE MELODIA ---
+void tocarAlarmeMelodico() {
+  // Melodia "Cascata" (Nível Baixo) - 5 Notas Descendentes
+  
+  // Nota 1 (Aguda)
+  tone(BUZZER_PIN, 2000, 100); delay(120);
+  
+  // Nota 2
+  tone(BUZZER_PIN, 1800, 100); delay(120);
+  
+  // Nota 3 (Média)
+  tone(BUZZER_PIN, 1600, 100); delay(120);
+  
+  // Nota 4
+  tone(BUZZER_PIN, 1400, 100); delay(120);
+  
+  // Nota 5 (Grave e mais longa - Alerta final)
+  tone(BUZZER_PIN, 1000, 400); delay(400);
+  
+  // Nota: O delay total é < 1 segundo, não atrapalha o Wi-Fi.
+}
+
 void setup() {
   Serial.begin(115200);
+  // Watchdog no Receptor (Proteção básica)
+  ESP.wdtDisable();
+  ESP.wdtEnable(5000); 
+
   pinMode(BUZZER_PIN, OUTPUT); 
   pinMode(BTN_MUTE, INPUT_PULLUP);
   pinMode(BTN_INFO, INPUT_PULLUP);
   pinMode(BTN_REBOOT, INPUT_PULLUP);
+  digitalWrite(BUZZER_PIN, LOW); 
   
   Wire.begin(4,5); lcd.begin(); lcd.backlight(); criarIcones();
   carregarConfig();
 
-  WiFiManager wm; wm.setConnectTimeout(10);
-  if(!wm.autoConnect("Monitor-Central")) lcd.print("FALHA WIFI");
+  WiFiManager wm; wm.setConnectTimeout(15);
+  lcd.setCursor(0,0); lcd.print("CONECTANDO...");
+  if(!wm.autoConnect("Monitor-Central")) {
+    lcd.setCursor(0,1); lcd.print("MODO OFFLINE");
+    delay(1000);
+  }
 
-  if(esp_now_init() != 0) ESP.restart();
+  udp.begin(UDP_PORT);
+
+  if(esp_now_init() != 0) { lcd.clear(); lcd.print("ERRO ESP-NOW"); delay(2000); ESP.restart(); }
   esp_now_set_self_role(ESP_NOW_ROLE_SLAVE);
   esp_now_register_recv_cb(OnDataRecv);
 
@@ -347,17 +393,21 @@ void setup() {
     else server.send(400, "text/plain", "Error");
   });
   server.on("/factory_reset", [](){ server.send(200, "text/plain", "RESET..."); delay(500); factoryReset(); });
-  
   server.begin();
   ArduinoOTA.setHostname("central-caixas"); ArduinoOTA.begin();
   lcd.clear();
 }
 
 void loop() {
-  ArduinoOTA.handle(); server.handleClient(); MDNS.update();
+  ESP.wdtFeed(); 
+  ArduinoOTA.handle(); 
+  server.handleClient(); 
+  MDNS.update();
+  handleAutoPairing(); 
+
   unsigned long now = millis();
 
-  // BOTÕES (COM FILTRO)
+  // BOTÕES
   if (digitalRead(BTN_INFO) == LOW) {
     if(!btnInfoPressed) { delay(50); if(digitalRead(BTN_INFO) == LOW) { btnInfoPressed = true; if(!mostrandoInfo) { mostrandoInfo = true; infoStartTime = now; lcd.clear(); atualizarLCD(); }}}
   } else { btnInfoPressed = false; }
@@ -375,42 +425,68 @@ void loop() {
     if (btnMuteHeld) { if (now - btnMuteStart < 1000) { setModoSilencioso(!cfgSilencioso); } btnMuteHeld = false; }
   }
 
-  // ROTAÇÃO
   if(!mostrandoInfo && (now - lastLcdRotation > cfgLcdTempo)) {
     lastLcdRotation = now; idExibicaoAtual++; if(idExibicaoAtual >= MAX_CAIXAS) idExibicaoAtual = 1;
     atualizarLCD();
   }
 
-  // --- LOGICA DE WI-FI ESTÁVEL (V11.2) ---
+  // --- LÓGICA DE CONEXÃO ROBUSTA (CORRIGIDA V16.1) ---
   if (WiFi.status() != WL_CONNECTED) {
-    // 1. Detecta a queda (Inicia contagem)
+    // 1. Detecta queda inicial
     if (wifiLostStart == 0) wifiLostStart = now;
     
-    // 2. Aguarda 10 segundos (Grace Period) para o ESP tentar reconectar sozinho
-    // Se passar de 10s e ainda estiver off, aí sim assume que caiu de verdade
+    // 2. Grace Period (10s): Se não voltar rápido, assume modo offline
     if (now - wifiLostStart > 10000 && !modoOffline) {
        modoOffline = true;
-       wifi_set_channel(CANAL_PORTO_SEGURO); // Fixa Canal 6 para o ESP-NOW
+       // Só força canal 6 se NÃO estivermos tentando reconectar ativamente
+       if (!tentandoReconectar) wifi_set_channel(CANAL_PORTO_SEGURO);
     }
 
-    // 3. Tenta reconectar ao roteador a cada 60 segundos
-    if (now - lastWifiRetry > 60000) {
+    // 3. Tentativa de Reconexão (A cada 2 minutos)
+    if (now - lastWifiRetry > 120000 && !tentandoReconectar) {
       lastWifiRetry = now;
+      tentandoReconectar = true; // Abre a "Janela de Reconexão"
+      inicioTentativaReconexao = now;
+      
+      // Tenta reconectar. Isso vai liberar o canal para scan.
       WiFi.reconnect(); 
-      // Nota: WiFi.reconnect vai escanear os canais, mas se falhar, 
-      // o código acima (passo 2) vai forçar o Canal 6 de novo em breve.
     }
+    
+    // 4. Gerenciamento da Janela de Reconexão
+    if (tentandoReconectar) {
+      // Dá 15 segundos para o ESP tentar achar o roteador
+      if (now - inicioTentativaReconexao > 15000) {
+        // Tempo esgotado, não achou.
+        tentandoReconectar = false;
+        // Força a volta para o Porto Seguro (Canal 6)
+        wifi_set_channel(CANAL_PORTO_SEGURO);
+      }
+      // NOTA: Enquanto tentandoReconectar for true, NÃO forçamos o canal 6.
+    } 
+    else {
+      // Se não estamos tentando reconectar, garantimos o Porto Seguro para ouvir o Transmissor
+      if(modoOffline && wifi_get_channel() != CANAL_PORTO_SEGURO) {
+         wifi_set_channel(CANAL_PORTO_SEGURO);
+      }
+    }
+
   } else {
-    // Se conectou: Reseta os contadores de erro
+    // Conectado: Zera tudo
     wifiLostStart = 0;
     modoOffline = false;
+    tentandoReconectar = false;
   }
 
   // ALARME
   if (!cfgSilencioso && (now - lastAlarmCheck > 300000)) { 
     for(int i=1; i<MAX_CAIXAS; i++) {
       if(caixas[i].ativo && caixas[i].nivel < cfgAlarmeNivel && (now - caixas[i].lastSeen < 600000)) {
-        tone(BUZZER_PIN, FREQ_BUZZER, 1000); lastAlarmCheck = now; break; 
+        //tone(BUZZER_PIN, FREQ_BUZZER, 1000); lastAlarmCheck = now; break; 
+        // Nova melodia
+        tocarAlarmeMelodico(); 
+        
+        lastAlarmCheck = now; 
+        break;        
       }
     }
   }
