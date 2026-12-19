@@ -20,7 +20,8 @@
 
 <p align="center">
   <a href="CHANGELOG.md"><strong>📋 Histórico de Versões (CHANGELOG)</strong></a> •
-  <a href=".antigravity/skills/01-arquitetura-hardware.md"><strong>🛠️ Pinagem &amp; Hardware</strong></a> •
+  <a href="hardware/BOM.md"><strong>📦 Lista de Materiais (BOM)</strong></a> •
+  <a href="hardware/pinouts/GUIA_LIGACOES_V2.md"><strong>🛠️ Guia de Ligações V2.0</strong></a> •
   <a href="LICENSE"><strong>📄 Licença MIT</strong></a>
 </p>
 
@@ -73,7 +74,10 @@ monitor-reservatorio-iot/
 │   ├── receptor/receptor.ino     # Firmware da Central (ESP32)
 │   └── transmissor/transmissor.ino # Firmware do Nó Sensor (ESP32)
 ├── tools/                        # Utilitários de bancada (calibracao_bateria, simulador_cx, teste_sensor)
-├── hardware/pinouts/             # Diagramas de ligação e esquemas elétricos
+├── hardware/
+│   ├── BOM.md                    # Lista de materiais (Bill of Materials V2.0)
+│   └── pinouts/
+│       └── GUIA_LIGACOES_V2.md   # Guia de ligações, pinagens e cuidados V2.0
 ├── docs/                         # Documentação técnica e assets (logo UFR)
 ├── CHANGELOG.md                  # Histórico de versões (v1.1.2 → v2.0.0)
 ├── LICENSE                       # Licença MIT
