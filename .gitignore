@@ -1,0 +1,33 @@
+# --- SEGURANÇA E CREDENCIAIS (CRÍTICO PARA OPEN SOURCE) ---
+senha.txt
+*senha*
+*password*
+*.secret
+*.key
+secrets.h
+config_local.h
+.env
+
+# --- BUILD E BINÁRIOS ARDUINO / ESP32 ---
+build/
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+*.d
+*.a
+*.eep
+*.tmp
+
+# --- IDEs E EDITORES ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# --- SISTEMA OPERACIONAL (LINUX / WINDOWS / MAC) ---
+.DS_Store
+Thumbs.db
+.directory
