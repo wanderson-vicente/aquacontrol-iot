@@ -13,6 +13,15 @@
   <img src="https://img.shields.io/badge/Open%20Source-MIT-green" alt="Licença MIT">
   <img src="https://img.shields.io/badge/Open%20Hardware-CERN--OHL--P-orange" alt="Open Hardware">
   <img src="https://img.shields.io/badge/Instituição-UFR-003366" alt="UFR">
+  <a href="CHANGELOG.md">
+    <img src="https://img.shields.io/badge/Changelog-v2.0.0--dev-blueviolet" alt="Ver Changelog">
+  </a>
+</p>
+
+<p align="center">
+  <a href="CHANGELOG.md"><strong>📋 Histórico de Versões (CHANGELOG)</strong></a> •
+  <a href=".antigravity/skills/01-arquitetura-hardware.md"><strong>🛠️ Pinagem &amp; Hardware</strong></a> •
+  <a href="LICENSE"><strong>📄 Licença MIT</strong></a>
 </p>
 
 ---
